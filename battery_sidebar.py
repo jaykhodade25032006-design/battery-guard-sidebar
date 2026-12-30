@@ -137,6 +137,9 @@ class BatterySidebarApp:
         self.snooze_until = 0.0
         self._last_alert_key = ""
         self._alert_cooldowns: dict[str, float] = {}
+        self._ac_session_notified = False
+        self._batt_low_notified = False
+        self._batt_heavy_notified_at = 0.0
         self._drag_y = 0
         self._custom_y: int | None = None
         self._active_toast: AlertToast | None = None
@@ -823,45 +826,57 @@ class BatterySidebarApp:
         if self.active_tab == "bills":
             self._render_monthly_list()
 
-        # --- Smart Workload-Aware Alerts ---
+        # --- Smart Workload-Aware Alerts (Session-Latched: No Repeated Spam) ---
         now = time.time()
-        alert_key = ""
+        if s.ac_online:
+            self._batt_low_notified = False
+            self._batt_heavy_notified_at = 0.0
+        else:
+            self._ac_session_notified = False
+
+        should_notify = False
         toast_title = ""
         toast_accent = AMBER
+        msg = ""
 
         if s.heavy_active:
             if not s.ac_online:
-                alert_key = "heavy_need_plug"
                 title = "HIGH USAGE — PLUG IN CHARGER!"
                 msg = (
                     f"{s.heavy_reason} (CPU {s.cpu_percent:.0f}% / GPU {s.gpu_percent:.0f}%). "
                     "Plug in charger now to prevent battery drain & heat wear."
                 )
                 self._set_alert_card("crit", title, msg)
-                toast_title, toast_accent = "⚡ High CPU/GPU — Plug In Charger!", RED
+                if (now - self._batt_heavy_notified_at) >= 1800.0:
+                    should_notify = True
+                    self._batt_heavy_notified_at = now
+                    toast_title, toast_accent = "⚡ High CPU/GPU — Plug In Charger!", RED
             else:
                 title = "RENDER / GAMING POWER MODE"
                 msg = f"{s.heavy_reason} on AC power. Unplug alerts are paused so your render/game runs uninterrupted."
                 self._set_alert_card("info", title, msg)
         else:
             if s.ac_online and s.percent >= st.high_alert_pct:
-                alert_key = f"unplug_high_{st.high_alert_pct}"
                 title = "UNPLUG CHARGER — NO PLUG-IN NEEDED"
                 msg = f"At {s.percent}% (≥{st.high_alert_pct}%). Normal workload doesn't require AC — unplug to prevent battery wear."
                 self._set_alert_card("warn", title, msg)
-                toast_title, toast_accent = "⚡ Unplug Charger (Health Protection)", AMBER
+                if not self._ac_session_notified:
+                    should_notify = True
+                    self._ac_session_notified = True
+                    toast_title, toast_accent = "⚡ Unplug Charger (Health Protection)", AMBER
             elif s.ac_online and s.percent >= st.unplug_advisory_pct:
-                alert_key = f"unplug_adv_{st.unplug_advisory_pct}"
+                # Quiet sidebar-only advisory (no popup/sound)
                 title = "PLUG-IN NOT REQUIRED"
                 msg = f"Battery is at {s.percent}% (≥{st.unplug_advisory_pct}%). You can unplug for everyday tasks to lower heat wear."
                 self._set_alert_card("info", title, msg)
-                toast_title, toast_accent = "🔌 No Plug-In Required", ACCENT
             elif (not s.ac_online) and s.percent <= st.low_alert_pct:
-                alert_key = f"low_{st.low_alert_pct}"
                 title = "PLUG IN CHARGER — LOW BATTERY"
                 msg = f"At {s.percent}% (≤{st.low_alert_pct}%). Plug in now to prevent deep-discharge cell damage."
                 self._set_alert_card("crit", title, msg)
-                toast_title, toast_accent = "🪫 Low Battery — Plug In Soon", RED
+                if not self._batt_low_notified:
+                    should_notify = True
+                    self._batt_low_notified = True
+                    toast_title, toast_accent = "🪫 Low Battery — Plug In Soon", RED
             elif hp > 0 and hp < 80:
                 self._set_alert_card(
                     "ok",
@@ -871,18 +886,13 @@ class BatterySidebarApp:
             else:
                 self._set_alert_card("ok", "OPTIMAL BATTERY STATE", f"Healthy range ({st.low_alert_pct}%–{st.high_alert_pct}%). All good.")
 
-        cooldown_until = self._alert_cooldowns.get(alert_key, 0.0) if alert_key else 0.0
-        if alert_key and alert_key != self._last_alert_key and now >= self.snooze_until and now >= cooldown_until:
-            self._last_alert_key = alert_key
-            self._alert_cooldowns[alert_key] = now + 600.0  # 10-minute anti-spam cooldown per alert type
+        if should_notify and now >= self.snooze_until:
             if not self.hidden and self.collapsed:
                 self.toggle_collapse()
             if st.popup_alerts:
                 self._show_toast(toast_title, msg, toast_accent)
             if st.sound_alerts:
                 threading.Thread(target=lambda: winsound.MessageBeep(winsound.MB_ICONEXCLAMATION), daemon=True).start()
-        elif not alert_key:
-            self._last_alert_key = ""
 
     def run(self) -> None:
         self.root.mainloop()
