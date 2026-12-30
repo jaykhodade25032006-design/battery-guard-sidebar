@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import winreg
 from dataclasses import asdict, dataclass, field
 from datetime import date, datetime
 from pathlib import Path
@@ -116,28 +117,34 @@ class UsageState:
     has_backup: bool = False
 
 
+RUN_REG_PATH = r"Software\Microsoft\Windows\CurrentVersion\Run"
+RUN_REG_NAME = "BatteryGuardSidebar"
+
+
 def is_startup_enabled() -> bool:
-    return STARTUP_LAUNCHER.exists()
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_REG_PATH, 0, winreg.KEY_READ) as key:
+            winreg.QueryValueEx(key, RUN_REG_NAME)
+            return True
+    except FileNotFoundError:
+        return STARTUP_LAUNCHER.exists()
+    except Exception:
+        return False
 
 
 def add_to_startup() -> tuple[bool, str]:
     try:
-        STARTUP_DIR.mkdir(parents=True, exist_ok=True)
         if IS_FROZEN:
-            cmd = f'""{sys.executable}""'
-            work_dir = str(APP_DIR)
+            cmd = f'"{sys.executable}"'
         else:
             py_exe = Path(sys.executable)
             pyw_exe = py_exe.with_name("pythonw.exe")
             exe_path = str(pyw_exe if pyw_exe.exists() else py_exe)
-            cmd = f'""{exe_path}"" ""{SIDEBAR_SCRIPT}""'
-            work_dir = str(APP_DIR)
-        vbs = (
-            'Set WshShell = CreateObject("WScript.Shell")\n'
-            f'WshShell.CurrentDirectory = "{work_dir}"\n'
-            f'WshShell.Run "{cmd}", 0, False\n'
-        )
-        STARTUP_LAUNCHER.write_text(vbs, encoding="utf-8")
+            cmd = f'"{exe_path}" "{SIDEBAR_SCRIPT}"'
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_REG_PATH, 0, winreg.KEY_SET_VALUE) as key:
+            winreg.SetValueEx(key, RUN_REG_NAME, 0, winreg.REG_SZ, cmd)
+        if STARTUP_LAUNCHER.exists():
+            STARTUP_LAUNCHER.unlink()
         return True, "Added to Windows Startup"
     except Exception as exc:
         return False, f"Startup add failed: {exc}"
@@ -145,6 +152,11 @@ def add_to_startup() -> tuple[bool, str]:
 
 def remove_from_startup() -> tuple[bool, str]:
     try:
+        try:
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_REG_PATH, 0, winreg.KEY_SET_VALUE) as key:
+                winreg.DeleteValue(key, RUN_REG_NAME)
+        except FileNotFoundError:
+            pass
         if STARTUP_LAUNCHER.exists():
             STARTUP_LAUNCHER.unlink()
         return True, "Removed from Windows Startup"
