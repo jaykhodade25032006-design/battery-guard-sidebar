@@ -125,10 +125,16 @@ def add_to_startup() -> tuple[bool, str]:
         STARTUP_DIR.mkdir(parents=True, exist_ok=True)
         if IS_FROZEN:
             cmd = f'""{sys.executable}""'
+            work_dir = str(APP_DIR)
         else:
-            cmd = f'pythonw.exe ""{SIDEBAR_SCRIPT}""'
+            py_exe = Path(sys.executable)
+            pyw_exe = py_exe.with_name("pythonw.exe")
+            exe_path = str(pyw_exe if pyw_exe.exists() else py_exe)
+            cmd = f'""{exe_path}"" ""{SIDEBAR_SCRIPT}""'
+            work_dir = str(APP_DIR)
         vbs = (
             'Set WshShell = CreateObject("WScript.Shell")\n'
+            f'WshShell.CurrentDirectory = "{work_dir}"\n'
             f'WshShell.Run "{cmd}", 0, False\n'
         )
         STARTUP_LAUNCHER.write_text(vbs, encoding="utf-8")
