@@ -1,0 +1,11 @@
+# Personal battery usage & bill history
+battery_usage.json
+
+# Python & build artifacts
+__pycache__/
+*.py[cod]
+build/
+dist/
+*.spec
+.venv/
+venv/
