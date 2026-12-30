@@ -136,6 +136,7 @@ class BatterySidebarApp:
         self.active_tab = "dashboard"
         self.snooze_until = 0.0
         self._last_alert_key = ""
+        self._alert_cooldowns: dict[str, float] = {}
         self._drag_y = 0
         self._custom_y: int | None = None
         self._active_toast: AlertToast | None = None
@@ -870,8 +871,10 @@ class BatterySidebarApp:
             else:
                 self._set_alert_card("ok", "OPTIMAL BATTERY STATE", f"Healthy range ({st.low_alert_pct}%–{st.high_alert_pct}%). All good.")
 
-        if alert_key and alert_key != self._last_alert_key and now >= self.snooze_until:
+        cooldown_until = self._alert_cooldowns.get(alert_key, 0.0) if alert_key else 0.0
+        if alert_key and alert_key != self._last_alert_key and now >= self.snooze_until and now >= cooldown_until:
             self._last_alert_key = alert_key
+            self._alert_cooldowns[alert_key] = now + 600.0  # 10-minute anti-spam cooldown per alert type
             if not self.hidden and self.collapsed:
                 self.toggle_collapse()
             if st.popup_alerts:

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import deque
 import ctypes
 from ctypes import wintypes
 import json
@@ -304,8 +305,12 @@ class BatteryMonitor:
         self.last_heavy_app: str = ""
         self.last_gpu_pct: float = 0.0
         self._prev_cpu_times = query_system_times()
+        self._cpu_history: deque[float] = deque(maxlen=15)  # ~30s rolling window
+        self._gpu_history: deque[float] = deque(maxlen=6)   # ~24s rolling window
         self._high_cpu_streak: int = 0
         self._high_gpu_streak: int = 0
+        self._both_high_streak: int = 0
+        self._heavy_hold_until: float = 0.0
         self._prev_remaining_mwh: Optional[int] = None
         self._prev_sample_time: Optional[float] = None
 
@@ -450,8 +455,10 @@ class BatteryMonitor:
         now = time.time()
         pct, ac_online, fast_charging, life_sec = query_fast_power_status()
         cpu_pct = self._compute_cpu_percent()
+        self._cpu_history.append(cpu_pct)
+        avg_cpu = sum(self._cpu_history) / len(self._cpu_history)
 
-        if cpu_pct >= 45.0:
+        if cpu_pct >= 55.0:
             self._high_cpu_streak += 1
         else:
             self._high_cpu_streak = 0
@@ -469,10 +476,17 @@ class BatteryMonitor:
         if force_wmi or (now - self.last_gpu_time >= 4.0):
             self.last_gpu_pct = detect_gpu_percent()
             self.last_gpu_time = now
-            if self.last_gpu_pct >= 40.0:
+            self._gpu_history.append(self.last_gpu_pct)
+            if self.last_gpu_pct >= 50.0:
                 self._high_gpu_streak += 1
             else:
                 self._high_gpu_streak = 0
+
+        avg_gpu = (sum(self._gpu_history) / len(self._gpu_history)) if self._gpu_history else self.last_gpu_pct
+        if cpu_pct >= 45.0 and self.last_gpu_pct >= 40.0:
+            self._both_high_streak += 1
+        else:
+            self._both_high_streak = 0
 
         wmi = self.last_wmi
         full_mwh = int(wmi.get("FullChargedCapacity", 0) or 0)
@@ -495,23 +509,29 @@ class BatteryMonitor:
             heavy_active = True
             heavy_reason = self.last_heavy_app or "Render / Gaming Mode"
         elif mode == "auto":
-            both_high = cpu_pct >= 35.0 and self.last_gpu_pct >= 35.0
-            if both_high:
+            # Require sustained load (~12-20s) or high 30s rolling average so brief spikes are ignored
+            if self._both_high_streak >= 6 or (avg_cpu >= 45.0 and avg_gpu >= 40.0 and len(self._cpu_history) >= 5):
                 heavy_active = True
-                base = f"High CPU ({cpu_pct:.0f}%) & GPU ({self.last_gpu_pct:.0f}%)"
+                base = f"Sustained CPU ({avg_cpu:.0f}%) & GPU ({avg_gpu:.0f}%)"
                 heavy_reason = f"{self.last_heavy_app} • {base}" if self.last_heavy_app else base
-            elif self._high_gpu_streak >= 2 or (force_wmi and self.last_gpu_pct >= 40.0):
+            elif self._high_gpu_streak >= 4 or (avg_gpu >= 55.0 and len(self._gpu_history) >= 3):
                 heavy_active = True
-                heavy_reason = f"High GPU ({self.last_gpu_pct:.0f}%)"
-            elif self._high_cpu_streak >= 2:
+                heavy_reason = f"Sustained GPU ({avg_gpu:.0f}%)"
+            elif self._high_cpu_streak >= 10 or (avg_cpu >= 60.0 and len(self._cpu_history) >= 8):
                 heavy_active = True
-                heavy_reason = f"High CPU ({cpu_pct:.0f}%)"
-            elif discharge_mw >= 28000:
+                heavy_reason = f"Sustained CPU ({avg_cpu:.0f}%)"
+            elif discharge_mw >= 30000:
                 heavy_active = True
                 heavy_reason = f"High power draw ({discharge_mw / 1000.0:.0f}W)"
             elif self.last_heavy_app:
                 heavy_active = True
                 heavy_reason = f"{self.last_heavy_app} active"
+
+            if heavy_active:
+                self._heavy_hold_until = now + 10.0
+            elif now < self._heavy_hold_until:
+                heavy_active = True
+                heavy_reason = "Cooling down from heavy load"
 
         # Energy & 1-year month-wise cost tracking
         if self._prev_sample_time is not None:
